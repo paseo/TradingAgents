@@ -176,7 +176,7 @@ TradingAgents works with any market Yahoo Finance covers, using the exchange-suf
 - US: `AAPL`, `SPY`
 - Hong Kong: `0700.HK` · Tokyo: `7203.T` · London: `AZN.L`
 - India: `RELIANCE.NS`, `.BO` · Canada: `.TO` · Australia: `.AX`
-- China A-shares: Shanghai `.SS`, Shenzhen `.SZ` (e.g. `600519.SS` for Kweichow Moutai)
+- China A-shares: Shanghai `.SS` (also `.SH`), Shenzhen `.SZ` (e.g. `600519.SS` / `600519` for 贵州茅台). Mainland symbols prefer **AkShare** (Eastmoney) over Yahoo when `prefer_akshare_for_a_shares` is enabled (default). Install with `pip install 'tradingagents[ashare]'`.
 - Crypto: `BTC-USD`, `ETH-USD`
 
 <p align="center">

@@ -130,14 +130,20 @@ DEFAULT_CONFIG = _apply_env_overrides({
     # The configured value is the exact vendor chain — requests are NOT silently
     # routed to vendors you didn't choose. For ordered fallback, list several,
     # e.g. "yfinance,alpha_vantage". "default" uses all available vendors.
+    # Exception: mainland A-shares (see prefer_akshare_for_a_shares below).
     "data_vendors": {
-        "core_stock_apis": "yfinance",       # Options: alpha_vantage, yfinance
-        "technical_indicators": "yfinance",  # Options: alpha_vantage, yfinance
-        "fundamental_data": "yfinance",      # Options: alpha_vantage, yfinance
-        "news_data": "yfinance",             # Options: alpha_vantage, yfinance
+        "core_stock_apis": "yfinance",       # Options: akshare, alpha_vantage, yfinance
+        "technical_indicators": "yfinance",  # Options: akshare, alpha_vantage, yfinance
+        "fundamental_data": "yfinance",      # Options: akshare, alpha_vantage, yfinance
+        "news_data": "yfinance",             # Options: akshare, alpha_vantage, yfinance
         "macro_data": "fred",                # Options: fred (needs FRED_API_KEY)
         "prediction_markets": "polymarket",  # Options: polymarket (keyless)
     },
+    # When True (default), symbols normalized to ``.SS``/``.SZ`` try the
+    # akshare (Eastmoney) vendor before the configured chain. Yahoo's A-share
+    # coverage is often sparse or distorted; set False to force the chain only.
+    # Requires: pip install 'tradingagents[ashare]'.
+    "prefer_akshare_for_a_shares": True,
     # Tool-level configuration (takes precedence over category-level)
     "tool_vendors": {
         # Example: "get_stock_data": "alpha_vantage",  # Override category default
@@ -158,6 +164,7 @@ DEFAULT_CONFIG = _apply_env_overrides({
         ".TO":  "^GSPTSE",     # Toronto (TSX Composite)
         ".AX":  "^AXJO",       # Australia (ASX 200)
         ".SS":  "000001.SS",   # Shanghai (SSE Composite)
+        ".SH":  "000001.SS",   # Mainland alias → same SSE Composite
         ".SZ":  "399001.SZ",   # Shenzhen (SZSE Component)
         "":     "SPY",         # default for US-listed tickers (no suffix)
     },

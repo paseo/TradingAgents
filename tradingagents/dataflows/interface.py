@@ -1,5 +1,15 @@
 import logging
 
+from .akshare_china import (
+    get_balance_sheet as get_akshare_balance_sheet,
+    get_cashflow as get_akshare_cashflow,
+    get_fundamentals as get_akshare_fundamentals,
+    get_income_statement as get_akshare_income_statement,
+    get_indicators as get_akshare_indicators,
+    get_insider_transactions as get_akshare_insider_transactions,
+    get_news as get_akshare_news,
+    get_stock_data as get_akshare_stock_data,
+)
 from .alpha_vantage import (
     get_balance_sheet as get_alpha_vantage_balance_sheet,
     get_cashflow as get_alpha_vantage_cashflow,
@@ -19,6 +29,7 @@ from .errors import (
 )
 from .fred import get_macro_data as get_fred_macro_data
 from .polymarket import get_prediction_markets as get_polymarket_prediction_markets
+from .symbol_utils import is_a_share_symbol
 from .y_finance import (
     get_balance_sheet as get_yfinance_balance_sheet,
     get_cashflow as get_yfinance_cashflow,
@@ -79,6 +90,7 @@ TOOLS_CATEGORIES = {
 
 VENDOR_LIST = [
     "yfinance",
+    "akshare",
     "fred",
     "polymarket",
     "alpha_vantage",
@@ -97,33 +109,40 @@ VENDOR_METHODS = {
     "get_stock_data": {
         "alpha_vantage": get_alpha_vantage_stock,
         "yfinance": get_YFin_data_online,
+        "akshare": get_akshare_stock_data,
     },
     # technical_indicators
     "get_indicators": {
         "alpha_vantage": get_alpha_vantage_indicator,
         "yfinance": get_stock_stats_indicators_window,
+        "akshare": get_akshare_indicators,
     },
     # fundamental_data
     "get_fundamentals": {
         "alpha_vantage": get_alpha_vantage_fundamentals,
         "yfinance": get_yfinance_fundamentals,
+        "akshare": get_akshare_fundamentals,
     },
     "get_balance_sheet": {
         "alpha_vantage": get_alpha_vantage_balance_sheet,
         "yfinance": get_yfinance_balance_sheet,
+        "akshare": get_akshare_balance_sheet,
     },
     "get_cashflow": {
         "alpha_vantage": get_alpha_vantage_cashflow,
         "yfinance": get_yfinance_cashflow,
+        "akshare": get_akshare_cashflow,
     },
     "get_income_statement": {
         "alpha_vantage": get_alpha_vantage_income_statement,
         "yfinance": get_yfinance_income_statement,
+        "akshare": get_akshare_income_statement,
     },
     # news_data
     "get_news": {
         "alpha_vantage": get_alpha_vantage_news,
         "yfinance": get_news_yfinance,
+        "akshare": get_akshare_news,
     },
     "get_global_news": {
         "yfinance": get_global_news_yfinance,
@@ -132,6 +151,7 @@ VENDOR_METHODS = {
     "get_insider_transactions": {
         "alpha_vantage": get_alpha_vantage_insider_transactions,
         "yfinance": get_yfinance_insider_transactions,
+        "akshare": get_akshare_insider_transactions,
     },
     # macro_data
     "get_macro_indicators": {
@@ -142,6 +162,25 @@ VENDOR_METHODS = {
         "polymarket": get_polymarket_prediction_markets,
     },
 }
+
+
+def _symbol_from_vendor_args(args: tuple, kwargs: dict) -> str | None:
+    """Best-effort extract of the ticker/symbol argument for market-aware routing."""
+    for key in ("symbol", "ticker"):
+        value = kwargs.get(key)
+        if isinstance(value, str) and value.strip():
+            return value
+    if args and isinstance(args[0], str) and args[0].strip():
+        return args[0]
+    return None
+
+
+def _prefer_akshare_for_symbol(symbol: str | None) -> bool:
+    """Whether A-share symbols should try akshare before the configured chain."""
+    if not symbol or not is_a_share_symbol(symbol):
+        return False
+    config = get_config()
+    return bool(config.get("prefer_akshare_for_a_shares", True))
 
 def get_category_for_method(method: str) -> str:
     """Get the category that contains the specified method."""
@@ -191,6 +230,30 @@ def route_to_vendor(method: str, *args, **kwargs):
             )
     else:
         vendor_chain = all_available_vendors
+
+    # A-share quality path (design 01): when the symbol is a mainland listing and
+    # prefer_akshare_for_a_shares is on, try akshare first even if the category
+    # default is still yfinance. Configured chain members remain as fallbacks;
+    # vendors the user never listed are not appended.
+    symbol = _symbol_from_vendor_args(args, kwargs)
+    if (
+        _prefer_akshare_for_symbol(symbol)
+        and "akshare" in VENDOR_METHODS[method]
+        and "akshare" not in vendor_chain
+    ):
+        vendor_chain = ["akshare", *vendor_chain]
+        logger.info(
+            "A-share %r: preferring akshare before configured chain %s for %s",
+            symbol,
+            explicit or ["default"],
+            method,
+        )
+    elif (
+        _prefer_akshare_for_symbol(symbol)
+        and "akshare" in vendor_chain
+        and vendor_chain[0] != "akshare"
+    ):
+        vendor_chain = ["akshare", *[v for v in vendor_chain if v != "akshare"]]
 
     last_no_data: NoMarketDataError | None = None
     first_error: Exception | None = None

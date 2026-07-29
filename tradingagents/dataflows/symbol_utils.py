@@ -10,6 +10,8 @@ differ from the broker / TradingView / MT5 style symbols users often type:
     EURUSD            EURUSD=X          spot forex pairs take a ``=X`` suffix
     BTCUSD            BTC-USD           crypto pairs use a ``-`` separator
     SPX500, US500     ^GSPC             index CFDs map to Yahoo index symbols
+    600519 / .SH      600519.SS         A-shares: Shanghai uses Yahoo ``.SS``
+    000001.SZ         000001.SZ         Shenzhen keeps ``.SZ``
 
 Passing the raw broker symbol to Yahoo returns an empty result, which the
 agents previously received as free text and could hallucinate a price
@@ -28,6 +30,27 @@ import re
 from .errors import NoMarketDataError as NoMarketDataError
 
 logger = logging.getLogger(__name__)
+
+# Pure 6-digit A-share / A-share-index codes (SSE / SZSE). Beijing (.BJ) is
+# recognized when an explicit suffix is present but not auto-inferred from the
+# bare code in P0 (see design 01).
+_A_SHARE_CODE = re.compile(r"^\d{6}$")
+
+# Shanghai-listed stock code prefixes (main + STAR). Index 000001 is SSE
+# Composite when suffixed .SS, but the bare code 000001 is Ping An Bank (SZ) —
+# bare-code inference therefore uses listing prefixes only.
+_SSE_STOCK_PREFIXES = ("60", "68", "90")  # 90 = SSE B-shares (rare)
+_SZSE_STOCK_PREFIXES = ("00", "30", "20")  # 20 = SZSE B-shares (rare)
+
+# Well-known mainland index codes → (yahoo_suffix, akshare em symbol).
+_A_SHARE_INDEXES = {
+    "000001": (".SS", "sh000001"),  # SSE Composite (only with .SS/.SH)
+    "399001": (".SZ", "sz399001"),  # SZSE Component
+    "399006": (".SZ", "sz399006"),  # ChiNext
+    "000300": (".SS", "sh000300"),  # CSI 300
+    "000016": (".SS", "sh000016"),  # SSE 50
+    "000688": (".SS", "sh000688"),  # STAR 50
+}
 
 
 # ISO-4217 codes common enough to appear in retail forex pairs. A bare
@@ -101,6 +124,101 @@ def _normalize_crypto(s: str) -> str | None:
     return f"{base}-USD" if base else None
 
 
+def _infer_a_share_suffix(code: str) -> str | None:
+    """Return ``.SS`` / ``.SZ`` for a bare 6-digit A-share stock code, else None.
+
+    Index codes like ``000001`` are ambiguous without a suffix (SSE Composite
+    vs Ping An Bank) and are *not* inferred here — callers must pass ``.SS``
+    or ``.SZ`` explicitly for those.
+    """
+    if not _A_SHARE_CODE.fullmatch(code):
+        return None
+    if code.startswith(_SSE_STOCK_PREFIXES):
+        return ".SS"
+    if code.startswith(_SZSE_STOCK_PREFIXES):
+        return ".SZ"
+    return None
+
+
+def normalize_a_share_symbol(raw: str) -> str | None:
+    """Return canonical Yahoo-style A-share symbol (``.SS``/``.SZ``) or None.
+
+    Accepts ``600519``, ``600519.SS``, ``600519.SH``, ``000001.SZ``, and the
+    common mainland index tickers with an explicit exchange suffix. ``.SH`` is
+    normalized to Yahoo's ``.SS``. Purely syntactic.
+    """
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+
+    s = raw.strip().upper().rstrip("+")
+
+    if s.endswith(".SH"):
+        code = s[:-3]
+        if _A_SHARE_CODE.fullmatch(code):
+            return f"{code}.SS"
+        return None
+
+    if s.endswith(".SS") or s.endswith(".SZ"):
+        code, suffix = s[:-3], s[-3:]
+        if _A_SHARE_CODE.fullmatch(code):
+            return f"{code}{suffix}"
+        return None
+
+    # Bare 6-digit stock codes (not ambiguous indexes).
+    suffix = _infer_a_share_suffix(s)
+    if suffix:
+        return f"{s}{suffix}"
+    return None
+
+
+def is_a_share_symbol(raw: str) -> bool:
+    """True when ``raw`` denotes a mainland A-share equity or A-share index."""
+    return normalize_a_share_symbol(raw) is not None
+
+
+def a_share_code(raw: str) -> str | None:
+    """Return the 6-digit code for an A-share symbol, or None."""
+    canonical = normalize_a_share_symbol(raw)
+    if canonical is None:
+        return None
+    return canonical.split(".")[0]
+
+
+def a_share_akshare_symbol(raw: str) -> str | None:
+    """Return the Eastmoney/akshare symbol for hist/info APIs.
+
+    Equities → bare ``600519``. Known indexes → ``sh000001`` / ``sz399001``.
+    """
+    canonical = normalize_a_share_symbol(raw)
+    if canonical is None:
+        return None
+    code, suffix = canonical.split(".")
+    index = _A_SHARE_INDEXES.get(code)
+    if index is not None and f".{suffix}" == index[0]:
+        return index[1]
+    return code
+
+
+def a_share_em_prefixed(raw: str) -> str | None:
+    """Return ``SH600519`` / ``SZ000001`` form used by some EM report APIs."""
+    canonical = normalize_a_share_symbol(raw)
+    if canonical is None:
+        return None
+    code, suffix = canonical.split(".")
+    exchange = "SH" if suffix == "SS" else suffix  # SS → SH for Eastmoney
+    return f"{exchange}{code}"
+
+
+def is_a_share_index(raw: str) -> bool:
+    """True when ``raw`` is a known mainland index (e.g. ``000001.SS``)."""
+    canonical = normalize_a_share_symbol(raw)
+    if canonical is None:
+        return False
+    code, suffix = canonical.split(".")
+    index = _A_SHARE_INDEXES.get(code)
+    return index is not None and f".{suffix}" == index[0]
+
+
 def normalize_symbol(raw: str) -> str:
     """Map a user/broker symbol to its canonical Yahoo Finance symbol.
 
@@ -108,8 +226,9 @@ def normalize_symbol(raw: str) -> str:
       1. Explicit alias table (metals, energy, index CFDs).
       2. Crypto rule: a known crypto base quoted in USD/USDT/USDC (dashed or
          not) -> ``BASE-USD``.
-      3. Forex rule: six letters that are two ISO currency codes -> ``PAIR=X``.
-      4. Otherwise the upper-cased symbol is returned unchanged (plain
+      3. A-share rule: ``.SH``→``.SS``, bare SSE/SZSE stock codes get a suffix.
+      4. Forex rule: six letters that are two ISO currency codes -> ``PAIR=X``.
+      5. Otherwise the upper-cased symbol is returned unchanged (plain
          equities, ETFs, Yahoo-native symbols like ``GC=F`` or ``^GSPC``).
 
     A trailing ``+`` (broker CFD marker, e.g. ``XAUUSD+``) is stripped before
@@ -124,10 +243,13 @@ def normalize_symbol(raw: str) -> str:
     s = s.rstrip("+")
 
     crypto = _normalize_crypto(s)
+    a_share = normalize_a_share_symbol(s)
     if s in _ALIASES:
         canonical = _ALIASES[s]
     elif crypto is not None:
         canonical = crypto
+    elif a_share is not None:
+        canonical = a_share
     elif len(s) == 6 and s[:3] in _FOREX_CURRENCIES and s[3:] in _FOREX_CURRENCIES:
         canonical = f"{s}=X"
     else:

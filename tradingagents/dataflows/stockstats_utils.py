@@ -9,7 +9,7 @@ from stockstats import wrap
 from yfinance.exceptions import YFRateLimitError
 
 from .config import get_config
-from .symbol_utils import NoMarketDataError, normalize_symbol
+from .symbol_utils import NoMarketDataError, is_a_share_symbol, normalize_symbol
 from .utils import safe_ticker_component
 
 logger = logging.getLogger(__name__)
@@ -145,12 +145,62 @@ def _needs_same_day_refresh(data_file, curr_date_dt, today_date) -> bool:
     return time.time() - os.path.getmtime(data_file) > OHLCV_CACHE_TTL_SECONDS
 
 
+def _use_akshare_ohlcv(symbol: str) -> bool:
+    """Whether cached OHLCV for this symbol should come from akshare."""
+    if not is_a_share_symbol(symbol):
+        return False
+    return bool(get_config().get("prefer_akshare_for_a_shares", True))
+
+
+def _load_ohlcv_akshare(
+    symbol: str,
+    canonical: str,
+    curr_date: str,
+    curr_date_dt: pd.Timestamp,
+    start_str: str,
+    end_inclusive: str,
+    data_file: str,
+    today_date: pd.Timestamp,
+) -> pd.DataFrame:
+    """Akshare-backed OHLCV cache path for mainland A-shares (design 01)."""
+    from .akshare_china import fetch_a_share_ohlcv
+
+    data = None
+    if os.path.exists(data_file):
+        cached = pd.read_csv(data_file, on_bad_lines="skip", encoding="utf-8")
+        if (
+            not cached.empty
+            and "Close" in cached.columns
+            and not _needs_same_day_refresh(data_file, curr_date_dt, today_date)
+        ):
+            data = cached
+
+    if data is None:
+        # end_inclusive is already +1 day for Yahoo exclusivity; akshare is
+        # inclusive, so pass today's calendar date as the end bound.
+        end_for_ak = (today_date).strftime("%Y-%m-%d")
+        downloaded = fetch_a_share_ohlcv(symbol, start_str, end_for_ak)
+        if downloaded.empty or "Close" not in downloaded.columns:
+            raise NoMarketDataError(symbol, canonical, "akshare returned no rows")
+        downloaded.to_csv(data_file, index=False, encoding="utf-8")
+        data = downloaded
+
+    data = _clean_dataframe(data)
+    data = data[data["Date"] <= curr_date_dt]
+    _assert_ohlcv_not_stale(data, curr_date, symbol, canonical)
+    return data
+
+
 def load_ohlcv(symbol: str, curr_date: str) -> pd.DataFrame:
     """Fetch OHLCV data with caching, filtered to prevent look-ahead bias.
 
     Downloads 5 years of data up to today and caches per symbol. On
     subsequent calls the cache is reused. Rows after curr_date are
     filtered out so backtests never see future prices.
+
+    Mainland A-shares use akshare when ``prefer_akshare_for_a_shares`` is set
+    (default), with a distinct cache filename so Yahoo and Eastmoney frames
+    never mix.
     """
     # Resolve broker/forex symbols (XAUUSD+ -> GC=F) to Yahoo's convention,
     # then reject values that would escape the cache directory when
@@ -171,6 +221,32 @@ def load_ohlcv(symbol: str, curr_date: str) -> pd.DataFrame:
     end_str = (today_date + pd.Timedelta(days=1)).strftime("%Y-%m-%d")
 
     os.makedirs(config["data_cache_dir"], exist_ok=True)
+
+    if _use_akshare_ohlcv(canonical):
+        data_file = os.path.join(
+            config["data_cache_dir"],
+            f"{safe_symbol}-AKShare-data-{start_str}-{end_str}.csv",
+        )
+        try:
+            return _load_ohlcv_akshare(
+                symbol,
+                canonical,
+                curr_date,
+                curr_date_dt,
+                start_str,
+                end_str,
+                data_file,
+                today_date,
+            )
+        except Exception as exc:
+            # Fall through to Yahoo so indicator tooling still works offline /
+            # when Eastmoney is unreachable. Never swallow without a trace.
+            logger.warning(
+                "akshare OHLCV unavailable for %s (%s); falling back to yfinance",
+                canonical,
+                exc,
+            )
+
     data_file = os.path.join(
         config["data_cache_dir"],
         f"{safe_symbol}-YFin-data-{start_str}-{end_str}.csv",

@@ -44,6 +44,11 @@ dev = [
 bedrock = [
     "langchain-aws>=1.5.0",
 ]
+# Mainland China A-share market data via AkShare (Eastmoney, etc.).
+# pip install "tradingagents[ashare]"
+ashare = [
+    "akshare>=1.16.0",
+]
 
 [project.scripts]
 tradingagents = "cli.main:app"
