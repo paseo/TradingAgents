@@ -92,11 +92,27 @@ def resolve_instrument_identity(ticker: str) -> dict:
 
     The symbol is normalized first (e.g. ``XAUUSD`` -> ``GC=F``) so identity
     resolves for the same instrument the price path actually fetches (#983).
+    Mainland A-shares prefer akshare (Eastmoney) when configured — Yahoo's
+    Chinese identity fields are often empty or wrong (design 01).
     """
-    from tradingagents.dataflows.symbol_utils import normalize_symbol
+    from tradingagents.dataflows.config import get_config
+    from tradingagents.dataflows.symbol_utils import is_a_share_symbol, normalize_symbol
+
+    canonical = normalize_symbol(ticker)
+    if is_a_share_symbol(canonical) and get_config().get(
+        "prefer_akshare_for_a_shares", True
+    ):
+        try:
+            from tradingagents.dataflows.akshare_china import resolve_a_share_identity
+
+            identity = resolve_a_share_identity(canonical)
+            if identity:
+                return identity
+        except Exception as exc:  # noqa: BLE001 — fail open to Yahoo / empty
+            logger.debug("akshare identity failed for %s: %s", ticker, exc)
 
     try:
-        info = yf.Ticker(normalize_symbol(ticker)).info or {}
+        info = yf.Ticker(canonical).info or {}
     except Exception as exc:  # noqa: BLE001 — fail open, never block the run
         logger.debug("Could not resolve instrument identity for %s: %s", ticker, exc)
         return {}

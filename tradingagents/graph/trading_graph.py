@@ -259,7 +259,8 @@ class TradingAgentsGraph:
         actual_holding_days)`` or ``(None, None, None)`` if price data is
         unavailable (too recent, delisted, or network error).
         """
-        from tradingagents.dataflows.symbol_utils import normalize_symbol
+        from tradingagents.dataflows.config import get_config
+        from tradingagents.dataflows.symbol_utils import is_a_share_symbol, normalize_symbol
 
         try:
             start = datetime.strptime(trade_date, "%Y-%m-%d")
@@ -268,8 +269,30 @@ class TradingAgentsGraph:
 
             # Normalize so the realized-return lookup hits the same instrument
             # the analysis priced (e.g. XAUUSD -> GC=F) (#984). The benchmark is
-            # already a canonical Yahoo symbol from ``_resolve_benchmark``.
-            stock = yf.Ticker(normalize_symbol(ticker)).history(start=trade_date, end=end_str)
+            # already a canonical Yahoo/A-share symbol from ``_resolve_benchmark``.
+            canonical = normalize_symbol(ticker)
+            prefer_ak = bool(get_config().get("prefer_akshare_for_a_shares", True))
+            if prefer_ak and (
+                is_a_share_symbol(canonical) or is_a_share_symbol(benchmark)
+            ):
+                from tradingagents.dataflows.akshare_china import fetch_close_series
+
+                stock_close = fetch_close_series(canonical, trade_date, end_str)
+                bench_close = fetch_close_series(benchmark, trade_date, end_str)
+                if len(stock_close) < 2 or len(bench_close) < 2:
+                    return None, None, None
+                actual_days = min(holding_days, len(stock_close) - 1, len(bench_close) - 1)
+                raw = float(
+                    (stock_close.iloc[actual_days] - stock_close.iloc[0])
+                    / stock_close.iloc[0]
+                )
+                bench_ret = float(
+                    (bench_close.iloc[actual_days] - bench_close.iloc[0])
+                    / bench_close.iloc[0]
+                )
+                return raw, raw - bench_ret, actual_days
+
+            stock = yf.Ticker(canonical).history(start=trade_date, end=end_str)
             bench = yf.Ticker(benchmark).history(start=trade_date, end=end_str)
 
             if len(stock) < 2 or len(bench) < 2:

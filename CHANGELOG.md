@@ -6,6 +6,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Breaking changes within the 0.x line are called out explicitly.
 
+## [Unreleased]
+
+### Added
+
+- **Mainland A-share data via AkShare.** Symbols normalized to `.SS`/`.SZ`
+  (also accepts `.SH` and bare 6-digit codes) prefer the Eastmoney-backed
+  `akshare` vendor for OHLCV, indicators, fundamentals, financial abstracts,
+  and news when `prefer_akshare_for_a_shares` is true (default). Install with
+  `pip install 'tradingagents[ashare]'`. Yahoo remains the fallback and the
+  default for non-A-share markets. See `docs/01_a_share_data_source.md`.
+
 ## [0.3.1] — 2026-07-05
 
 Correctness and stability patch: data look-ahead, graph-router crash-safety,

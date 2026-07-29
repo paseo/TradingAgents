@@ -6,8 +6,13 @@ import pytest
 
 from tradingagents.dataflows.symbol_utils import (
     NoMarketDataError,
+    a_share_akshare_symbol,
+    a_share_code,
     crypto_base,
+    is_a_share_index,
+    is_a_share_symbol,
     is_yahoo_safe,
+    normalize_a_share_symbol,
     normalize_symbol,
 )
 
@@ -51,6 +56,33 @@ class TestNormalizeSymbol(unittest.TestCase):
 
     def test_empty_input_passthrough(self):
         self.assertEqual(normalize_symbol(""), "")
+
+    def test_a_share_forms_normalize(self):
+        self.assertEqual(normalize_symbol("600519"), "600519.SS")
+        self.assertEqual(normalize_symbol("600519.SH"), "600519.SS")
+        self.assertEqual(normalize_symbol("600519.SS"), "600519.SS")
+        self.assertEqual(normalize_symbol("000001.SZ"), "000001.SZ")
+        self.assertEqual(normalize_symbol("000001.SS"), "000001.SS")  # SSE Composite
+        # Bare 000001 is Ping An Bank (SZ), not the SSE index.
+        self.assertEqual(normalize_symbol("000001"), "000001.SZ")
+
+
+@pytest.mark.unit
+class TestAShareHelpers(unittest.TestCase):
+    def test_is_a_share_symbol(self):
+        for sym in ("600519", "600519.SS", "600519.SH", "000001.SZ", "300750.SZ"):
+            self.assertTrue(is_a_share_symbol(sym), sym)
+        for sym in ("AAPL", "0700.HK", "BTC-USD", "EURUSD=X"):
+            self.assertFalse(is_a_share_symbol(sym), sym)
+
+    def test_akshare_mapping(self):
+        self.assertEqual(a_share_code("600519.SH"), "600519")
+        self.assertEqual(a_share_akshare_symbol("600519.SS"), "600519")
+        self.assertEqual(a_share_akshare_symbol("000001.SS"), "sh000001")
+        self.assertEqual(a_share_akshare_symbol("399001.SZ"), "sz399001")
+        self.assertTrue(is_a_share_index("000001.SS"))
+        self.assertFalse(is_a_share_index("000001.SZ"))  # Ping An Bank
+        self.assertEqual(normalize_a_share_symbol("not-a-share"), None)
 
 
 @pytest.mark.unit
